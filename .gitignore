@@ -1,0 +1,9 @@
+.pio/
+.vscode/
+mosquitto/data/*
+!mosquitto/data/.gitkeep
+data/readings.csv
+*.pyc
+__pycache__/
+# never commit passwords / API keys / flows_cred.json
+flows_cred.json

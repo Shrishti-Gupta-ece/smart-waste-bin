@@ -1,0 +1,11 @@
+[
+  {"id":"t1","type":"tab","label":"Smart Bin Alerts","disabled":false,"info":"Import via menu > Import. Change the topic prefix in both MQTT-in nodes and set your email in the function node."},
+  {"id":"b1","type":"mqtt-broker","name":"HiveMQ public","broker":"broker.hivemq.com","port":"1883","clientid":"","autoConnect":true,"usetls":false,"protocolVersion":"4","keepalive":"60","cleansession":true},
+  {"id":"n1","type":"mqtt in","z":"t1","name":"Bin alerts","topic":"smartbin_demo_CHANGE_ME/+/alert","qos":"1","datatype":"auto-detect","broker":"b1","x":130,"y":80,"wires":[["n2"]]},
+  {"id":"n2","type":"json","z":"t1","name":"","property":"payload","action":"","pretty":false,"x":300,"y":80,"wires":[["n3"]]},
+  {"id":"n3","type":"function","z":"t1","name":"Format + 2h rate limit","func":"const id = msg.topic.split('/')[1];\nconst type = msg.payload.type;\nif (type === 'CLEARED') return null;\n\nconst key = id + ':' + type;\nconst last = context.get(key) || 0;\nif (Date.now() - last < 2 * 3600 * 1000) return null;   // max one alert per bin/type per 2 h\ncontext.set(key, Date.now());\n\nconst texts = {\n  FULL: 'Bin ' + id + ' is full. Please schedule a pickup.',\n  LOW_BATTERY: 'Bin ' + id + ' battery is low. Check the solar panel or battery.',\n  SENSOR_FAULT: 'Bin ' + id + ' sensor is not responding. Inspect the ultrasonic module.'\n};\nmsg.topic = '[Smart Bin] ' + id + ' - ' + type;\nmsg.payload = texts[type] || ('Alert ' + type + ' from ' + id);\nmsg.to = 'your_email@example.com';\nreturn msg;","outputs":1,"x":520,"y":80,"wires":[["n4","n5"]]},
+  {"id":"n4","type":"debug","z":"t1","name":"Alert out","active":true,"tosidebar":true,"complete":"payload","targetType":"msg","x":740,"y":40,"wires":[]},
+  {"id":"n5","type":"e-mail","z":"t1","server":"smtp.gmail.com","port":"465","secure":true,"tls":true,"name":"your_email@example.com","dname":"Email alert (needs node-red-node-email + app password)","x":790,"y":120,"wires":[]},
+  {"id":"n6","type":"mqtt in","z":"t1","name":"Bin status","topic":"smartbin_demo_CHANGE_ME/+/status","qos":"1","datatype":"auto-detect","broker":"b1","x":130,"y":200,"wires":[["n7"]]},
+  {"id":"n7","type":"debug","z":"t1","name":"Online / offline","active":true,"tosidebar":true,"complete":"true","targetType":"full","x":340,"y":200,"wires":[]}
+]

@@ -1,0 +1,250 @@
+[
+ {
+  "id": "t1",
+  "type": "tab",
+  "label": "Smart Bin Alerts",
+  "disabled": false,
+  "info": ""
+ },
+ {
+  "id": "b1",
+  "type": "mqtt-broker",
+  "name": "local-mosquitto",
+  "broker": "localhost",
+  "port": "1883",
+  "clientid": "",
+  "autoConnect": true,
+  "usetls": false,
+  "protocolVersion": "4",
+  "keepalive": "60",
+  "cleansession": true
+ },
+ {
+  "id": "ui1",
+  "type": "ui_tab",
+  "name": "Smart Bins",
+  "icon": "dashboard",
+  "order": 1,
+  "disabled": false,
+  "hidden": false
+ },
+ {
+  "id": "ug1",
+  "type": "ui_group",
+  "name": "Fill level",
+  "tab": "ui1",
+  "order": 1,
+  "disp": true,
+  "width": "12",
+  "collapse": false
+ },
+ {
+  "id": "n1",
+  "type": "mqtt in",
+  "z": "t1",
+  "name": "Bin data",
+  "topic": "smartbin_shrishti_2026/+/data",
+  "qos": "0",
+  "datatype": "json",
+  "broker": "b1",
+  "x": 120,
+  "y": 100,
+  "wires": [
+   [
+    "f1"
+   ]
+  ]
+ },
+ {
+  "id": "f1",
+  "type": "function",
+  "z": "t1",
+  "name": "Level + alert + 2h rate limit",
+  "func": "const p = msg.payload;\nconst id = p.id || msg.topic.split('/')[1];\nconst level = Number(p.level);\nconst LIMIT = 2*60*60*1000;              // 2 hours (test: 60*1000)\nconst last = context.get('last') || {};\nconst st = context.get('state') || {};\nconst out1 = {topic: id, payload: level};\nlet out2 = null;\nif (level >= 80 && !st[id]) {\n  st[id] = true;\n  if (!last[id] || Date.now() - last[id] > LIMIT) {\n    last[id] = Date.now();\n    out2 = {topic: 'Smart Bin Alert: ' + id,\n            payload: '\\u26a0\\ufe0f ' + id + ' is almost full (' + level.toFixed(0) + '%). Please schedule pickup.'};\n  }\n} else if (level <= 60) { st[id] = false; }\ncontext.set('last', last); context.set('state', st);\nconst TS_KEY = 'YOUR_THINGSPEAK_WRITE_KEY';\nconst out3 = (id === 'BIN-001') ? {url: 'https://api.thingspeak.com/update?api_key=' + TS_KEY +\n  '&field1=' + level + '&field2=' + p.temp + '&field3=' + p.hum + '&field4=' + p.batt_v} : null;\nreturn [out1, out2, out3];",
+  "outputs": 3,
+  "x": 380,
+  "y": 100,
+  "wires": [
+   [
+    "c1"
+   ],
+   [
+    "d1",
+    "tst",
+    "em"
+   ],
+   [
+    "dl"
+   ]
+  ]
+ },
+ {
+  "id": "c1",
+  "type": "ui_chart",
+  "z": "t1",
+  "name": "Fill trend",
+  "group": "ug1",
+  "order": 1,
+  "width": "12",
+  "height": "6",
+  "label": "Bin level %",
+  "chartType": "line",
+  "legend": "true",
+  "xformat": "HH:mm:ss",
+  "interpolate": "linear",
+  "nodata": "waiting for data",
+  "dot": false,
+  "ymin": "0",
+  "ymax": "100",
+  "removeOlder": "1",
+  "removeOlderPoints": "",
+  "removeOlderUnit": "3600",
+  "cutout": 0,
+  "useOneColor": false,
+  "useUTC": false,
+  "outputs": 1,
+  "x": 660,
+  "y": 60,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "d1",
+  "type": "debug",
+  "z": "t1",
+  "name": "Alert out",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "x": 660,
+  "y": 120,
+  "wires": []
+ },
+ {
+  "id": "tst",
+  "type": "ui_toast",
+  "z": "t1",
+  "position": "top right",
+  "displayTime": "6",
+  "highlight": "red",
+  "sendall": true,
+  "outputs": 0,
+  "ok": "OK",
+  "cancel": "",
+  "raw": false,
+  "className": "",
+  "topic": "",
+  "name": "Alert toast",
+  "x": 670,
+  "y": 170,
+  "wires": []
+ },
+ {
+  "id": "em",
+  "type": "e-mail",
+  "z": "t1",
+  "server": "smtp.gmail.com",
+  "port": "465",
+  "secure": true,
+  "tls": true,
+  "name": "your_email@gmail.com",
+  "dname": "Email alert",
+  "x": 670,
+  "y": 220,
+  "wires": []
+ },
+ {
+  "id": "dl",
+  "type": "delay",
+  "z": "t1",
+  "name": "ThingSpeak 15s limit",
+  "pauseType": "rate",
+  "timeout": "5",
+  "timeoutUnits": "seconds",
+  "rate": "1",
+  "nbRateUnits": "15",
+  "rateUnits": "second",
+  "randomFirst": "1",
+  "randomLast": "5",
+  "randomUnits": "seconds",
+  "drop": true,
+  "allowrate": false,
+  "outputs": 1,
+  "x": 660,
+  "y": 280,
+  "wires": [
+   [
+    "ht"
+   ]
+  ]
+ },
+ {
+  "id": "ht",
+  "type": "http request",
+  "z": "t1",
+  "name": "ThingSpeak update",
+  "method": "GET",
+  "ret": "txt",
+  "paytoqs": "ignore",
+  "url": "",
+  "tls": "",
+  "persist": false,
+  "proxy": "",
+  "authType": "",
+  "x": 880,
+  "y": 280,
+  "wires": [
+   [
+    "d2"
+   ]
+  ]
+ },
+ {
+  "id": "d2",
+  "type": "debug",
+  "z": "t1",
+  "name": "ThingSpeak result",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "x": 1100,
+  "y": 280,
+  "wires": []
+ },
+ {
+  "id": "n2",
+  "type": "mqtt in",
+  "z": "t1",
+  "name": "Bin status",
+  "topic": "smartbin_shrishti_2026/+/status",
+  "qos": "0",
+  "datatype": "auto-detect",
+  "broker": "b1",
+  "x": 120,
+  "y": 340,
+  "wires": [
+   [
+    "d3"
+   ]
+  ]
+ },
+ {
+  "id": "d3",
+  "type": "debug",
+  "z": "t1",
+  "name": "Online / offline",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "x": 380,
+  "y": 340,
+  "wires": []
+ }
+]

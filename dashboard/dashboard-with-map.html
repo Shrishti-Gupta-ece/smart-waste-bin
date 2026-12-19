@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Bin Monitor</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js"></script>
+<style>
+:root{--bg:#eef1ec;--panel:#fff;--ink:#1d2a22;--mute:#667369;--line:#d5dcd3;--ok:#2f7d4f;--warn:#c98a12;--bad:#c23b2e}
+@media (prefers-color-scheme:dark){:root{--bg:#141b17;--panel:#1d2722;--ink:#e6ede8;--mute:#93a198;--line:#2d3a33;--ok:#4cb87a;--warn:#e0a82e;--bad:#e5604f}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink);padding:24px}
+header,#conn,#bins,#mapwrap{max-width:960px;margin:0 auto 16px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between}
+h1{font-size:1.5rem;margin:0}
+label{font-size:.85rem;color:var(--mute)}
+input{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);width:220px}
+button,.btn{font:inherit;padding:7px 14px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);cursor:pointer;text-decoration:none;display:inline-block}
+.btn.off{opacity:.4;pointer-events:none}
+button:focus-visible,input:focus-visible,.btn:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+#conn{color:var(--mute)}
+#mapwrap{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+#map{height:340px;border-radius:6px}
+#route{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-top:10px}
+#bins{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+.bin{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;grid-template-columns:64px 1fr;gap:16px}
+.tank{width:64px;height:150px;border:2px solid var(--ink);border-radius:4px 4px 10px 10px;position:relative;overflow:hidden}
+.fill{position:absolute;bottom:0;left:0;right:0;height:0;transition:height .6s,background .3s}
+.pct{position:absolute;inset:auto 0 6px;text-align:center;font-weight:700;mix-blend-mode:difference;color:#fff}
+.meta h2{margin:0 0 4px;font-size:1.05rem}
+.meta p{margin:0;color:var(--mute);font-size:.85rem}
+.meta dl{margin:8px 0 0;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:.9rem}
+dt{color:var(--mute)}dd{margin:0}
+.badge{display:inline-block;padding:1px 8px;border-radius:99px;font-size:.8rem;border:1px solid currentColor}
+.on{color:var(--ok)}.off2{color:var(--bad)}
+.alert{grid-column:1/-1;background:var(--bad);color:#fff;padding:6px 10px;border-radius:6px;font-weight:600}
+.alert.warn{background:var(--warn);color:#1d1400}
+canvas{grid-column:1/-1;width:100%;height:60px}
+.empty{color:var(--mute)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Smart Bin Monitor</h1>
+  <div><label for="prefix">Topic prefix (same as TOPIC_PREFIX in firmware)</label><br>
+  <input id="prefix" value="smartbin_demo_CHANGE_ME"> <button id="go">Connect</button></div>
+</header>
+<div id="conn">Not connected.</div>
+
+<section id="mapwrap" aria-label="Bin locations">
+  <div id="map"></div>
+  <div id="route"><span id="routeinfo">No bins need pickup.</span>
+  <a id="routebtn" class="btn off" target="_blank" rel="noopener">Open pickup route in Google Maps</a></div>
+</section>
+
+<main id="bins"><p class="empty">Waiting for bins. Run the simulation and readings will appear here.</p></main>
+
+<script>
+// ---- Bin registry: replace with your real bin coordinates (right-click a spot in Google Maps to copy lat,lng) ----
+const REG = {
+  "BIN-001": { lat: 23.2599, lng: 77.4126, name: "Main Gate" },
+  "BIN-002": { lat: 23.2612, lng: 77.4150, name: "Library" },
+  "BIN-003": { lat: 23.2585, lng: 77.4170, name: "Canteen" },
+  "BIN-004": { lat: 23.2570, lng: 77.4135, name: "Hostel Block A" }
+};
+const DEPOT = { lat: 23.2605, lng: 77.4105, name: "Collection depot" };
+const PICKUP_PCT = 80;
+
+const bins = {}; let client;
+const $ = s => document.querySelector(s);
+const color = l => l >= 80 ? 'var(--bad)' : l >= 50 ? 'var(--warn)' : 'var(--ok)';
+const hex = l => l >= 80 ? '#c23b2e' : l >= 50 ? '#c98a12' : '#2f7d4f';
+
+// ---- Map (Leaflet + OpenStreetMap: no API key needed) ----
+const map = L.map('map').setView([DEPOT.lat, DEPOT.lng], 16);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+L.circleMarker([DEPOT.lat, DEPOT.lng], { radius: 8, color: '#000', fillColor: '#fff', fillOpacity: 1 }).addTo(map).bindPopup(DEPOT.name);
+const markers = {};
+
+function updateMap() {
+  for (const [id, b] of Object.entries(bins)) {
+    const r = REG[id]; if (!r || !b.data) continue;
+    const l = b.data.level;
+    const nav = `https://www.google.com/maps/dir/?api=1&destination=${r.lat},${r.lng}&travelmode=driving`;
+    const html = `<b>${id}</b> (${r.name})<br>${l.toFixed(0)}% full<br><a href="${nav}" target="_blank" rel="noopener">Navigate in Google Maps</a>`;
+    if (!markers[id]) markers[id] = L.circleMarker([r.lat, r.lng], { radius: 12, weight: 2, fillOpacity: .85 }).addTo(map);
+    markers[id].setStyle({ color: hex(l), fillColor: hex(l) }).bindPopup(html);
+  }
+  updateRoute();
+}
+
+function updateRoute() {
+  const d = (a, b) => Math.hypot(a.lat - b.lat, a.lng - b.lng);
+  let left = Object.entries(bins).filter(([id, b]) => REG[id] && (b.data?.level ?? 0) >= PICKUP_PCT)
+    .map(([id]) => ({ id, ...REG[id] })).slice(0, 9);
+  const btn = $('#routebtn'), info = $('#routeinfo');
+  if (!left.length) { info.textContent = 'No bins need pickup.'; btn.classList.add('off'); btn.removeAttribute('href'); return; }
+  const names = left.map(p => `${p.id} (${p.name})`).join(', ');
+  let cur = DEPOT; const order = [];
+  while (left.length) { left.sort((a, b) => d(cur, a) - d(cur, b)); cur = left.shift(); order.push(cur); }  // nearest-first
+  const last = order.pop();
+  let url = `https://www.google.com/maps/dir/?api=1&origin=${DEPOT.lat},${DEPOT.lng}&destination=${last.lat},${last.lng}&travelmode=driving`;
+  if (order.length) url += '&waypoints=' + encodeURIComponent(order.map(p => `${p.lat},${p.lng}`).join('|'));
+  info.textContent = `Pickup needed: ${names}`;
+  btn.href = url; btn.classList.remove('off');
+}
+
+// ---- MQTT ----
+function connect() {
+  if (client) client.end(true);
+  const prefix = $('#prefix').value.trim();
+  $('#conn').textContent = 'Connecting...';
+  client = mqtt.connect('wss://broker.hivemq.com:8884/mqtt', { clientId: 'dash-' + Math.random().toString(16).slice(2) });
+  client.on('connect', () => { $('#conn').textContent = 'Connected. Listening on ' + prefix + '/#'; client.subscribe(prefix + '/#'); });
+  client.on('error', e => $('#conn').textContent = 'Connection error: ' + e.message);
+  client.on('message', (topic, buf) => {
+    const [, id, kind] = topic.split('/');
+    if (!id || !kind) return;
+    const b = bins[id] ||= { hist: [], status: '?', alert: null };
+    const msg = buf.toString();
+    if (kind === 'status') b.status = msg;
+    else if (kind === 'alert') { try { b.alert = JSON.parse(msg).type; } catch { b.alert = null; } if (b.alert === 'CLEARED') b.alert = null; }
+    else if (kind === 'data') { try { b.data = JSON.parse(msg); } catch { return; }
+      b.hist.push({ t: Date.now(), l: b.data.level }); if (b.hist.length > 40) b.hist.shift(); }
+    render(); updateMap();
+  });
+}
+
+function eta(h) {
+  if (h.length < 4) return 'estimating...';
+  const a = h[0], z = h[h.length - 1], rate = (z.l - a.l) / ((z.t - a.t) / 3.6e6);
+  return rate > 0.5 ? ((100 - z.l) / rate).toFixed(1) + ' h to full' : 'not filling';
+}
+
+function render() {
+  const root = $('#bins'); root.innerHTML = '';
+  for (const [id, b] of Object.entries(bins)) {
+    const d = b.data || {}, l = d.level ?? 0, el = document.createElement('article');
+    el.className = 'bin';
+    const msgs = { FULL: 'Bin is full. Schedule a pickup.', LOW_BATTERY: 'Battery low.', SENSOR_FAULT: 'Sensor not responding.' };
+    el.innerHTML = `
+      ${b.alert ? `<div class="alert ${b.alert === 'FULL' ? '' : 'warn'}" role="alert">${msgs[b.alert] || b.alert}</div>` : ''}
+      <div class="tank" role="img" aria-label="${id} is ${l.toFixed(0)} percent full"><div class="fill" style="height:${l}%;background:${color(l)}"></div><div class="pct">${l.toFixed(0)}%</div></div>
+      <div class="meta"><h2>${id} <span class="badge ${b.status === 'online' ? 'on' : 'off2'}">${b.status}</span></h2>
+        <p>${REG[id] ? REG[id].name : 'Location not set'}</p>
+        <dl><dt>Distance</dt><dd>${d.fault ? 'sensor fault' : (d.dist_cm ?? '-') + ' cm'}</dd>
+        <dt>Temperature</dt><dd>${d.temp ?? '-'} &deg;C</dd><dt>Humidity</dt><dd>${d.hum ?? '-'} %</dd>
+        <dt>Battery</dt><dd>${d.batt_v ?? '-'} V</dd><dt>Wi-Fi</dt><dd>${d.rssi ?? '-'} dBm</dd>
+        <dt>Forecast</dt><dd>${eta(b.hist)}</dd></dl></div>
+      <canvas width="560" height="120"></canvas>`;
+    root.appendChild(el);
+    const c = el.querySelector('canvas').getContext('2d');
+    c.strokeStyle = getComputedStyle(document.body).getPropertyValue('--mute'); c.lineWidth = 2; c.beginPath();
+    b.hist.forEach((p, i) => { const x = i / Math.max(b.hist.length - 1, 1) * 556 + 2, y = 116 - p.l / 100 * 112; i ? c.lineTo(x, y) : c.moveTo(x, y); });
+    c.stroke();
+  }
+}
+$('#go').onclick = connect;
+</script>
+</body>
+</html>

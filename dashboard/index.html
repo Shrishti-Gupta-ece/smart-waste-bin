@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Bin Monitor</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+body{font-family:system-ui,sans-serif;background:#0f1a17;color:#e6f0ec;margin:0;padding:16px}
+h1{font-size:20px;margin:0 0 4px}#st{font-size:13px;opacity:.8}
+#map{height:280px;border-radius:12px;margin:12px 0}
+#pickup{margin-bottom:12px;font-size:14px}
+a.btn{background:#e6f0ec;color:#0f1a17;padding:6px 12px;border-radius:8px;text-decoration:none;margin-left:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.card{background:#16261f;border-radius:12px;padding:14px}
+.top{display:flex;justify-content:space-between;align-items:center}
+.pill{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid}
+.on{color:#4cc38a}.off{color:#e5604d}
+.bar{height:14px;background:#0f1a17;border-radius:7px;overflow:hidden;margin:10px 0}
+.fill{height:100%;transition:width .4s}
+.alert{background:#e5604d;color:#fff;padding:6px 10px;border-radius:8px;margin:8px 0;display:none}
+td{padding:2px 12px 2px 0;font-size:14px}.sub{opacity:.7;font-size:13px}
+</style></head><body>
+<h1>Smart Bin Monitor</h1><div id="st">Connecting...</div>
+<div id="map"></div><div id="pickup"></div><div class="grid" id="grid"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+// ---- CONFIG ----
+const BROKER_WS = "ws://localhost:9001";              // Docker Mosquitto. Fallback: "wss://broker.hivemq.com:8884/mqtt"
+const PREFIX = "smartbin_shrishti_2026";
+const STALE_MS = 20000;
+const BINS = {
+  "BIN-001": {name:"Main Gate",    pos:[23.2599,77.4126]},
+  "BIN-002": {name:"Library",      pos:[23.2640,77.4200]},
+  "BIN-003": {name:"Canteen",      pos:[23.2560,77.4250]},
+  "BIN-004": {name:"Hostel Block A",pos:[23.2530,77.4150]}
+};
+// ----------------
+const S = {}; // state per bin
+const color = l => l >= 80 ? "#e5604d" : l >= 50 ? "#e5b84c" : "#4cc38a";
+const grid = document.getElementById("grid");
+const map = L.map("map").setView([23.2599,77.4126], 13);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
+
+for (const id in BINS) {
+  S[id] = {level:0, hist:[], seen:0, status:"offline", alert:""};
+  const d = document.createElement("div"); d.className="card"; d.id="c-"+id;
+  d.innerHTML = `<div class="alert" id="a-${id}">Bin is full. Schedule a pickup.</div>
+   <div class="top"><b>${id}</b><span class="pill off" id="p-${id}">offline</span></div>
+   <div class="sub">${BINS[id].name}</div>
+   <div class="bar"><div class="fill" id="f-${id}" style="width:0"></div></div>
+   <table id="t-${id}"></table>`;
+  grid.appendChild(d);
+  BINS[id].marker = L.circleMarker(BINS[id].pos,{radius:12,color:"#fff",weight:2,fillOpacity:.9,fillColor:"#888"}).addTo(map).bindTooltip(id+" - "+BINS[id].name);
+}
+
+function forecast(h, level) {
+  if (h.length < 4) return "estimating...";
+  const a = h[0], b = h[h.length-1], dt = b[0]-a[0];
+  if (level >= 100) return "0 h to full";
+  if (dt <= 0) return "estimating...";
+  const slope = (b[1]-a[1]) / dt;                      // % per ms
+  if (slope <= 0.0000001) return "not filling";
+  return ((100-level)/slope/3.6e6).toFixed(1) + " h to full";
+}
+
+function render(id) {
+  const s = S[id], online = s.status==="online" && Date.now()-s.seen < STALE_MS;
+  const p = document.getElementById("p-"+id);
+  p.textContent = online ? "online" : "offline"; p.className = "pill " + (online ? "on" : "off");
+  const f = document.getElementById("f-"+id);
+  f.style.width = s.level+"%"; f.style.background = color(s.level);
+  document.getElementById("a-"+id).style.display = s.level >= 80 ? "block" : "none";
+  const d = s.d || {};
+  document.getElementById("t-"+id).innerHTML =
+    `<tr><td>Level</td><td>${s.level.toFixed(0)} %</td></tr>
+     <tr><td>Distance</td><td>${d.dist_cm ?? "-"} cm</td></tr>
+     <tr><td>Temperature</td><td>${d.temp ?? "-"} &deg;C</td></tr>
+     <tr><td>Humidity</td><td>${d.hum ?? "-"} %</td></tr>
+     <tr><td>Battery</td><td>${d.batt_v ?? "-"} V</td></tr>
+     <tr><td>Wi-Fi</td><td>${d.rssi ?? "-"} dBm</td></tr>
+     <tr><td>Forecast</td><td>${forecast(s.hist, s.level)}</td></tr>`;
+  BINS[id].marker.setStyle({fillColor: color(s.level)});
+  const need = Object.keys(S).filter(k => S[k].level >= 80);
+  const el = document.getElementById("pickup");
+  if (need.length) {
+    const wp = need.map(k => BINS[k].pos.join(",")).join("/");
+    el.innerHTML = "Pickup needed: " + need.map(k => k+" ("+BINS[k].name+")").join(", ") +
+      `<a class="btn" target="_blank" href="https://www.google.com/maps/dir/${wp}">Open pickup route in Google Maps</a>`;
+  } else el.textContent = "No pickup needed right now.";
+}
+
+const c = mqtt.connect(BROKER_WS, {clientId:"dash-"+Math.random().toString(16).slice(2,8)});
+c.on("connect", () => { document.getElementById("st").textContent = "Connected. Listening on "+PREFIX+"/#"; c.subscribe(PREFIX+"/#"); });
+c.on("error", e => document.getElementById("st").textContent = "MQTT error: "+e.message);
+c.on("message", (topic, msg) => {
+  const [, id, leaf] = topic.split("/"); if (!S[id]) return;
+  const s = S[id], txt = msg.toString();
+  if (leaf === "status") s.status = txt;
+  else if (leaf === "data") {
+    try { s.d = JSON.parse(txt); } catch { return; }
+    s.level = Number(s.d.level); s.seen = Date.now();
+    s.hist.push([Date.now(), s.level]); if (s.hist.length > 12) s.hist.shift();
+  }
+  render(id);
+});
+setInterval(() => Object.keys(S).forEach(render), 5000);
+Object.keys(S).forEach(render);
+</script></body></html>
