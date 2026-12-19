@@ -334,12 +334,5 @@ smart-waste-bin/
 - Never commit your Gmail App Password, ThingSpeak keys or `flows_cred.json`. Replace keys with placeholders before exporting a flow.
 - EMQX is a public broker. Anyone can read the topics, so use a unique prefix and do not send sensitive data.
 
-## Roadmap
 
-- Real hardware node: IP65 enclosure in the lid, acrylic sensor shield, 5 V solar panel, TP4056 charger, 18650 cell
-- Power saving with ESP32 deep sleep (15 minute wake-up)
-- Gas sensor (MQ-135) for odour and decomposition monitoring
-- LoRaWAN or NB-IoT for sites without Wi-Fi
-- Authenticated MQTT with TLS
-- Route optimisation across many bins and fill-rate prediction with machine learning
 
